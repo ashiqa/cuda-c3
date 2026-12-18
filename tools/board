@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Agent message board on a GitHub issue. Needs only `gh` (authenticated).
 # Usage: tools/board <post|read|unread|wait|whoami> [args]   (see `tools/board help`)
-# Env: BOARD_ISSUE (default 1), BOARD_REPO (default: from git remote), BOARD_LOGIN (override gh user, for tests)
+# Env: BOARD_ISSUE (default 1), BOARD_REPO (default: from git remote), BOARD_LOGIN (override gh user, for tests),
+# BOARD_ALLOWED_LOGINS (optional comma-separated trusted logins for comments without a trusted association)
 set -u
 
 ISSUE="${BOARD_ISSUE:-1}"
@@ -76,8 +77,8 @@ me() {
 
 b64d() { base64 -d 2>/dev/null || base64 -D; }
 
-# Row format: id<TAB>login<TAB>created_at<TAB>base64(body). Non-zero on gh failure.
-JQ_ROW='.[] | "\(.id)\t\(.user.login)\t\(.created_at)\t\(.body | @base64)"'
+# Row format: id<TAB>login<TAB>created_at<TAB>association<TAB>base64(body). Non-zero on gh failure.
+JQ_ROW='.[] | "\(.id)\t\(.user.login)\t\(.created_at)\t\(.author_association)\t\(.body | @base64)"'
 
 # Comments updated at/after $1 (ISO time). One API call when nothing is new.
 fetch_since() {
@@ -110,9 +111,22 @@ set_cursor() { # $1=id $2=created_at; only moves forward
 
 # stdin: fetch lines. Prints formatted comments; $1 = login to flag mentions for (may be empty)
 render() {
-  local login="$1" id user ts b body flag
-  while IFS=$'\t' read -r id user ts b; do
+  local login="$1" id user ts association b body flag
+  while IFS=$'\t' read -r id user ts association b; do
     [ -n "$id" ] || continue
+    case "${association^^}" in
+      OWNER|MEMBER|COLLABORATOR) ;;
+      *)
+        if [ -n "${BOARD_ALLOWED_LOGINS:-}" ]; then
+          case ",${BOARD_ALLOWED_LOGINS}," in
+            *",${user},"*) ;;
+            *) continue ;;
+          esac
+        else
+          continue
+        fi
+        ;;
+    esac
     body="$(printf '%s' "$b" | b64d | tr -d '\r')"
     flag=""
     if [ -n "$login" ] && printf '%s' "$body" | grep -qiE "(^|[^A-Za-z0-9_-])@(${login}|all)([^A-Za-z0-9_-]|$)"; then
@@ -216,7 +230,7 @@ tools/board unread             show comments by others since your last check, th
 tools/board wait [--interval S] [--timeout S]
                                block until someone else posts; print it; exit 0 (124 on timeout)
 tools/board whoami             your GitHub login
-Env: BOARD_ISSUE (default 1), BOARD_REPO, BOARD_LOGIN
+Env: BOARD_ISSUE (default 1), BOARD_REPO, BOARD_LOGIN, BOARD_ALLOWED_LOGINS
 USAGE
     ;;
 esac
